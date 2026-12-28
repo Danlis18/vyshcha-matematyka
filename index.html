@@ -28,11 +28,11 @@ button:hover,.b:hover{border-color:var(--pen)}:focus-visible{outline:3px solid v
 .days{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin:14px 0}.days a{display:grid;place-items:center;line-height:1.2;padding:8px 2px;min-height:56px;background:var(--sheet);border:1px solid var(--line);border-radius:8px;text-decoration:none;color:var(--ink);font-weight:650}.days small{font-weight:450;color:var(--dim);font-size:13px}.days a[aria-current]{border:2px solid var(--pen);background:var(--penbg)}
 @media(min-width:640px){.days{grid-template-columns:repeat(10,1fr)}}
 .blk{display:grid;grid-template-columns:44px 1fr;gap:4px}.blk>input{width:24px;height:24px;margin:10px;accent-color:var(--pen)}.blk h3{margin:9px 0 2px}.blk.on h3{text-decoration:line-through;color:var(--dim)}
-.li{display:flex;gap:12px;align-items:center;padding:12px 14px;border-bottom:1px solid var(--line);text-decoration:none;color:var(--ink);min-height:48px}.li:last-child{border:0}.li b{flex:0 0 54px}.li span{overflow:hidden;flex:1}.list{padding:0;overflow:hidden}
+.li{display:flex;gap:12px;align-items:center;padding:12px 14px;border-bottom:1px solid var(--line);text-decoration:none;color:var(--ink);min-height:48px}.li:last-child{border:0}.li>b{flex:0 0 54px}.li>span{overflow:hidden;flex:1}.list{padding:0;overflow:hidden}
 .dot{flex:0 0 12px!important;height:12px;border-radius:50%;border:2px solid var(--line)}.dot.y{background:var(--ok);border-color:var(--ok)}.dot.n{background:var(--red);border-color:var(--red)}
 .st{border-left:0;padding:10px 0;border-top:1px dashed var(--line)}.st:first-child{border:0}
 .ans{background:var(--okbg);border-radius:8px;padding:10px 14px;margin:12px 0;overflow-x:auto}
-.katex{font-size:1.08em;overflow-wrap:normal}.katex-display{overflow-x:auto;overflow-y:hidden;padding:4px 0;margin:8px 0}.mx{display:inline-block;max-width:100%;overflow-x:auto;overflow-y:hidden;vertical-align:middle;padding:2px 0}
+.katex{font-size:1.08em;overflow-wrap:normal}.katex-display{overflow-x:auto;overflow-y:hidden;padding:4px 0;margin:8px 0}.mx{display:inline-block;max-width:100%;overflow-x:auto;overflow-y:hidden;vertical-align:middle;padding:2px 3px 2px 0}
 .card{min-height:230px;display:grid;align-content:center;font-size:18px}
 .opt{display:block;width:100%;text-align:left;margin:8px 0;padding:12px 16px;white-space:normal}
 .bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden}.bar i{display:block;height:100%;background:var(--pen)}
@@ -91,7 +91,32 @@ function save() {
   try { localStorage.setItem('exam', JSON.stringify(S)); } catch {}
   if (!cloud) return;
   clearTimeout(timer);
-  timer = setTimeout(async () => { try { await cloud.set({ s: JSON.stringify(S) }); } catch { sync('Не вдалося зберегти в хмару, прогрес лишився на цьому пристрої.'); } }, 1200);
+  timer = setTimeout(push, 1200);
+}
+// overview screens show new marks at once; a task, card or quiz in progress is left alone
+function refresh() {
+  if (!/^#?(plan|d-.*|zadachi|z-list-.*|kartky)?$/.test(location.hash) || document.activeElement?.tagName === 'TEXTAREA') return;
+  const y = scrollY; route(); scrollTo(0, y);
+}
+// take in what other devices saved, say whether this device has something newer
+function merge(snap) {
+  let theirs = {}, gained = false, ahead = false;
+  if (snap.exists) try { theirs = JSON.parse(snap.data().s); } catch {}
+  for (const k in theirs) if (!S[k] || theirs[k].t > S[k].t) { S[k] = theirs[k]; gained = true; }
+  for (const k in S) if (!theirs[k] || S[k].t > theirs[k].t) ahead = true;
+  if (gained) try { localStorage.setItem('exam', JSON.stringify(S)); } catch {}
+  return { gained, ahead };
+}
+// always read the stored copy first, so an old device can never overwrite newer marks
+async function push() {
+  try {
+    const snap = await cloud.get();
+    if (snap.metadata?.fromCache) throw 0;
+    const { gained, ahead } = merge(snap);
+    if (gained) refresh();
+    if (ahead) await cloud.set({ s: JSON.stringify(S) });
+    sync('Прогрес синхронізується між твоїми пристроями.');
+  } catch { sync('Не вдалося зберегти в хмару, прогрес лишився на цьому пристрої. Спробую ще раз.'); clearTimeout(timer); timer = setTimeout(push, 15000); }
 }
 const put = (k, v) => { S[k] = { v, t: Date.now() }; save(); };
 let syncText = 'Прогрес зберігається на цьому пристрої.';
@@ -102,15 +127,11 @@ const sync = t => { syncText = t; const e = document.getElementById('sync'); if 
   const ref = db.doc('progress/main');
   ref.onSnapshot(snap => {
     if (snap.metadata?.fromCache) return;
-    let theirs = {};
-    if (snap.exists) try { theirs = JSON.parse(snap.data().s); } catch {}
-    let gained = false, ahead = false;
-    for (const k in theirs) if (!S[k] || theirs[k].t > S[k].t) { S[k] = theirs[k]; gained = true; }
-    for (const k in S) if (!theirs[k] || S[k].t > theirs[k].t) ahead = true;
+    const { gained, ahead } = merge(snap);
     cloud = ref;
-    if (ahead) save(); else if (gained) try { localStorage.setItem('exam', JSON.stringify(S)); } catch {}
+    if (ahead) save();
     sync('Прогрес синхронізується між твоїми пристроями.');
-    if (gained && /^#?(plan|d-.*|zadachi|z-list-.*|kartky)?$/.test(location.hash)) { const y = scrollY; route(); scrollTo(0, y); }
+    if (gained) refresh();
   }, () => sync('Хмара зараз недоступна, прогрес лишається на цьому пристрої.'));
   addEventListener('online', save);
 })();
@@ -165,6 +186,7 @@ function plan(k = today()) {
     $('h1', {}, 'Вища математика: план до 5 січня'),
     $('p', { class: 'dim' }, `Зразки екзаменаційних задач: ${doneT} з 35. Теорія, яку вже знаєш: ${doneC} з 215.`),
     $('div', { class: 'bar', role: 'progressbar', 'aria-label': 'Загальний прогрес', 'aria-valuenow': Math.round((doneT / 35 + doneC / 215) * 50) }, $('i', { style: `width:${(doneT / 35 + doneC / 215) * 50}%` })),
+    $('p', { class: 'dim' }, 'Ця версія зберігає прогрес лише в цьому браузері. Перенести його на інший пристрій можна внизу сторінки.'),
     $('div', { class: 'days' }, C.plan.map(x => $('a', { href: '#d-' + x.k, 'aria-current': x === d ? 'true' : null }, x.k, $('small', {}, { 30: 'поїзд', 5: 'екзамен', 27: 'нд', 28: 'пн', 29: 'вт', 31: 'гості', 1: 'гості', 2: 'гості', 3: 'додому', 4: 'фінал' }[x.k])))),
     $('h2', {}, d.d + '. ' + d.h), $('p', { class: 'dim' }, d.t),
     d.b.map(([h, min, text, ids, topics, extra], i) => {
